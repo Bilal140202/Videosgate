@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+celery
+redis
+python-dotenv
+pydantic
+yt-dlp
+moviepy
+faster-whisper
+openai
+torch
+opencv-python
+mediapipe
+boto3
+pydub
+librosa
+requests
