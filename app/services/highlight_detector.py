@@ -1,14 +1,22 @@
 import os
 import json
 from openai import OpenAI
-from dotenv import load_dotenv
-
-load_dotenv()
+from app.core import config
 
 class HighlightDetector:
     def __init__(self, transcript_data: dict):
         self.transcript_data = transcript_data
-        self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        
+        # Switch to NVIDIA NIM if API key is present, otherwise fallback to OpenAI
+        if config.NVIDIA_NIM_API_KEY:
+            self.client = OpenAI(
+                base_url=config.NVIDIA_NIM_BASE_URL,
+                api_key=config.NVIDIA_NIM_API_KEY
+            )
+            self.model = config.NVIDIA_NIM_MODEL
+        else:
+            self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+            self.model = "gpt-4o"
 
     def detect_highlights(self):
         full_text = self.transcript_data["full_text"]
@@ -50,22 +58,36 @@ class HighlightDetector:
         }}
         """
 
-        response = self.client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
+        # Note: Some NIM models might not support response_format={"type": "json_object"}
+        # but Llama-3.1-405b generally does or we can rely on prompt engineering.
+        kwargs = {
+            "model": self.model,
+            "messages": [
                 {"role": "system", "content": "You are an expert video editor and social media strategist."},
                 {"role": "user", "content": prompt}
-            ],
-            response_format={ "type": "json_object" }
-        )
+            ]
+        }
+        
+        # Only add response_format if it's GPT-4o, for NIM we'll rely on the prompt
+        if self.model == "gpt-4o":
+            kwargs["response_format"] = { "type": "json_object" }
+
+        response = self.client.chat.completions.create(**kwargs)
 
         content = response.choices[0].message.content
+        
+        # Clean content in case of markdown blocks
+        if "```json" in content:
+            content = content.split("```json")[1].split("```")[0].strip()
+        elif "```" in content:
+             content = content.split("```")[1].split("```")[0].strip()
+        
         try:
-            # The prompt asks for an array, but response_format json_object might wrap it
             data = json.loads(content)
             if "highlights" in data:
                 return data["highlights"]
             return data if isinstance(data, list) else data.get("highlights", [])
         except Exception as e:
             print(f"Error parsing highlights: {e}")
+            print(f"Content was: {content}")
             return []

@@ -1,22 +1,25 @@
 import os
 import uuid
+import shutil
 from app.services.downloader import Downloader
 from app.services.transcriber import Transcriber
 from app.services.highlight_detector import HighlightDetector
 from app.services.cropper import Cropper
 from app.services.captioner import Captioner
 
-from app.core.config import TEMP_DIR, SHARED_DIR
+from app.core import config
 
 from app.services.s3_service import S3Service
+from app.services.supabase_storage import SupabaseStorage
 
 class VideoProcessor:
     def __init__(self, youtube_url: str):
         self.youtube_url = youtube_url
         self.session_id = str(uuid.uuid4())
-        self.output_dir = os.path.join(TEMP_DIR, self.session_id)
+        self.output_dir = os.path.join(config.TEMP_DIR, self.session_id)
         os.makedirs(self.output_dir, exist_ok=True)
         self.s3 = S3Service()
+        self.supabase = SupabaseStorage()
 
     def process(self):
         # 1. Download
@@ -45,13 +48,38 @@ class VideoProcessor:
             captioner = Captioner(cropped_clip_path, transcript_data, self.output_dir, highlight_start=highlight["start"])
             final_clip_path = captioner.add_captions(f"clip_{i}_final.mp4")
             
-            # 6. Upload to S3
+            # 6. Upload to Supabase (Primary) or S3 with local fallback
             object_name = f"outputs/{self.session_id}/clip_{i}.mp4"
-            upload_success = self.s3.upload_file(final_clip_path, object_name)
             
+            upload_success = False
             download_url = None
-            if upload_success:
-                download_url = self.s3.generate_presigned_url(object_name)
+
+            # Try Supabase first
+            is_supabase_configured = all([config.SUPABASE_URL, config.SUPABASE_SERVICE_ROLE_KEY])
+            if is_supabase_configured:
+                if self.supabase.upload_file(final_clip_path, object_name):
+                    download_url = self.supabase.generate_signed_url(object_name)
+                    if download_url:
+                        upload_success = True
+            
+            # Try S3 if Supabase failed or not configured
+            if not upload_success:
+                is_s3_configured = all([config.AWS_ACCESS_KEY_ID, config.AWS_SECRET_ACCESS_KEY, config.S3_BUCKET_NAME])
+                if is_s3_configured and config.AWS_ACCESS_KEY_ID != "placeholder":
+                    if self.s3.upload_file(final_clip_path, object_name):
+                        download_url = self.s3.generate_presigned_url(object_name)
+                        if download_url:
+                            upload_success = True
+
+            if not upload_success:
+                # Local fallback
+                fallback_dir = os.path.join(config.FALLBACK_OUTPUT_DIR, self.session_id)
+                os.makedirs(fallback_dir, exist_ok=True)
+                fallback_path = os.path.join(fallback_dir, f"clip_{i}.mp4")
+                shutil.copy2(final_clip_path, fallback_path)
+                # In a real scenario, this would be a public URL. 
+                # For this environment, we return the local path.
+                download_url = fallback_path
 
             processed_clips.append({
                 "title": highlight.get("title", f"Clip {i}"),

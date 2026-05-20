@@ -15,3 +15,4 @@ boto3
 pydub
 librosa
 requests
+supabase
