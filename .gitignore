@@ -1,0 +1,8 @@
+# Local environment — never commit real values. Credentials belong in GitHub Actions secrets.
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.pyc
+*.pyo
